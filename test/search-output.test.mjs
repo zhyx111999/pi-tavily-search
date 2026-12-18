@@ -19,10 +19,14 @@ test("Tavily returns an index and supports selective reads for one session", asy
   const { createReadTool } = await import(pathToFileURL(join(sdk, "index.js")));
   const read = createReadTool(agent);
   const page = "🎼文".repeat(14000);
+  const head = "开".repeat(100);
+  const middle = "🌐".repeat(100);
+  const tail = "尾".repeat(100);
+  const full = head + "left-gap" + middle + "right-gap" + tail;
   const sample = {
     query: "fixture",
     results: [
-      { title: "一", url: "https://example.org/1", content: "A".repeat(140) + "tail", raw_content: page },
+      { title: "一", url: "https://example.org/1", content: full, raw_content: page },
       { title: "二", url: "https://example.org/2", published_date: "2026-09-21", content: "second\r\nmultiline" },
     ],
     answer: "B".repeat(300) + "answer-tail",
@@ -59,8 +63,10 @@ test("Tavily returns an index and supports selective reads for one session", asy
   assert.notEqual(path, second.details.path);
   assert.notEqual(dirname(path), dirname(other.details.path));
   assert.match(other.content[0].text, /No matching sources/);
-  assert.doesNotMatch(first.content[0].text, /tail|image-text|🎼|credits/);
   const index = first.content[0].text;
+  assert.doesNotMatch(index, /left-gap|right-gap|answer-tail|image-text|🎼|credits/);
+  assert.ok(index.includes(`\n${head}…${middle}…${tail}\n`));
+  assert.ok(index.includes("\nsecond multiline\n"));
   assert.ok(index.includes(path));
   assert.ok(index.includes("2026-09-21"));
   assert.ok(index.includes(sample.results[1].url));
@@ -73,14 +79,24 @@ test("Tavily returns an index and supports selective reads for one session", asy
   const lines = (await readFile(path, "utf8")).split("\n");
   const section = ({ offset, limit }) => lines.slice(offset, offset + limit - 1).join("");
   assert.equal(section(spans[0]), sample.answer);
-  assert.ok(section(spans[1]).endsWith("tail"));
+  assert.ok(section(spans[1]).endsWith(full));
   assert.equal(section(spans[2]), page);
   assert.match(section(spans[4]), /image-text/);
   assert.match(section(spans[5]), /credits/);
   const chunk = await read.execute("read", { ...spans[2], limit: 3 });
   assert.match(chunk.content[0].text, /^## Page 1\n🎼文/);
+  for (const [content, expected] of [
+    [head + middle + tail, head + middle + tail],
+    [head + middle + "x" + tail, head + middle + "…" + tail],
+    [head + "x" + middle + "y" + tail, head + "…" + middle + "…" + tail],
+  ]) {
+    sample.results[0].content = content;
+    const result = await a.search(params);
+    assert.ok(result.content[0].text.includes(`\n${expected}\n`));
+  }
+  const beforeInvalid = requests.length;
   await assert.rejects(a.search({ query: "invalid" }), SyntaxError);
-  assert.equal(requests.length, 4, "invalid payload must not retry paid searches");
+  assert.equal(requests.length, beforeInvalid + 1, "invalid payload must not retry paid searches");
   await a.close();
   await assert.rejects(access(dirname(path)), { code: "ENOENT" });
   await access(other.details.path);

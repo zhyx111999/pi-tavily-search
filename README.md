@@ -22,7 +22,8 @@ key changes do not require a plugin reload.
 ## Behavior
 
 - Keeps the full Search API parameter schema. Each response returns a short source index and the path to a session-local text report. Tool details contain only the path and source count.
-- Preserves source order, available publication dates and links. Titles show up to 100 characters, excerpts 140, and the optional answer 240. Links longer than 240 characters are available in the report.
+- Preserves source order, available publication dates and links. Titles show up to 100 characters and the optional answer 240. Links longer than 240 characters are available in the report.
+- Each source excerpt keeps up to 300 Unicode code points after whitespace normalization. Longer excerpts show the first 100, the middle 100 and the last 100. An ellipsis marks each gap and does not count toward the 300.
 - Rotates the starting key between requests and attempts each configured key at most once per request.
 - Retries authentication, quota/rate-limit, transient server, network and timeout failures.
 - Rejects non-retryable HTTP failures immediately, including invalid request parameters.

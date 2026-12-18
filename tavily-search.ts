@@ -58,9 +58,27 @@ type SearchResponse = {
   images?: unknown[];
 };
 
+function singleLine(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
 function preview(text: string, length: number): string {
-  const chars = Array.from(text.replace(/\s+/gu, " ").trim().slice(0, 2 * length + 1));
+  const chars = Array.from(singleLine(text).slice(0, 2 * length + 1));
   return chars.length > length ? chars.slice(0, length).join("") + "…" : chars.join("");
+}
+
+function sourceExcerpt(content: string): string {
+  const text = singleLine(content);
+  const chars = Array.from(text);
+  const width = 100;
+  if (chars.length <= 3 * width) return text;
+
+  const start = Math.floor((chars.length - width) / 2);
+  const head = chars.slice(0, width).join("");
+  const middle = chars.slice(start, start + width).join("");
+  const tail = chars.slice(-width).join("");
+  // At 301 characters the first two samples are contiguous.
+  return head + (start > width ? "…" : "") + middle + "…" + tail;
 }
 
 // One-based offsets and line counts match Pi's read tool, including after wrapping.
@@ -88,7 +106,7 @@ function searchReport({ results, answer, images, ...metadata }: SearchResponse) 
     const raw = raw_content ? ` page${section(`Page ${i + 1}`, raw_content)}` : "";
     const url = source.url.length <= 240 ? source.url : "(long URL in file)";
     const title = [source.published_date, preview(source.title, 100)].filter(Boolean).join(" · ");
-    const excerpt = content ? `\n${preview(content, 140)}` : "";
+    const excerpt = content ? `\n${sourceExcerpt(content)}` : "";
     index.push(`${i + 1}. ${span}${raw} ${title}\n${url}${excerpt}`);
   }
   if (!results.length) index.push("No matching sources.");
@@ -122,7 +140,7 @@ const tavilySearch = (files: SearchFiles) => defineTool({
   name: "tavily_search",
   label: "Tavily Search",
   description:
-    "Search the web. Returns links, dates and excerpts up to 140 characters. Use read [offset+limit] for full sources or page text in the temporary file.",
+    "Search the web. Excerpts over 300 characters show 100 each from the start, middle and end. Use read [offset+limit] for full sources or page text in the temporary file.",
   promptSnippet: "Search the live web with Tavily using its full Search API",
   promptGuidelines: [
     "Use tavily_search when current web information, documentation, facts, or sources are needed.",
