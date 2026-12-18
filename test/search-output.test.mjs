@@ -20,9 +20,9 @@ test("Tavily returns an index and supports selective reads for one session", asy
   const read = createReadTool(agent);
   const page = "🎼文".repeat(14000);
   const head = "开".repeat(100);
-  const middle = "🌐".repeat(100);
+  const middle = "𠮷".repeat(100);
   const tail = "尾".repeat(100);
-  const full = head + "left-gap" + middle + "right-gap" + tail;
+  const full = head + "收尾。" + "左".repeat(80) + "，开" + middle + "合；" + "右".repeat(80) + "！开始" + tail;
   const sample = {
     query: "fixture",
     results: [
@@ -64,8 +64,8 @@ test("Tavily returns an index and supports selective reads for one session", asy
   assert.notEqual(dirname(path), dirname(other.details.path));
   assert.match(other.content[0].text, /No matching sources/);
   const index = first.content[0].text;
-  assert.doesNotMatch(index, /left-gap|right-gap|answer-tail|image-text|🎼|credits/);
-  assert.ok(index.includes(`\n${head}…${middle}…${tail}\n`));
+  assert.doesNotMatch(index, /左|右|answer-tail|image-text|🎼|credits/);
+  assert.ok(index.includes(`\n${head}收尾\n开${middle}合\n开始${tail}\n`));
   assert.ok(index.includes("\nsecond multiline\n"));
   assert.ok(index.includes(path));
   assert.ok(index.includes("2026-09-21"));
@@ -87,12 +87,21 @@ test("Tavily returns an index and supports selective reads for one session", asy
   assert.match(chunk.content[0].text, /^## Page 1\n🎼文/);
   for (const [content, expected] of [
     [head + middle + tail, head + middle + tail],
-    [head + middle + "x" + tail, head + middle + "…" + tail],
-    [head + "x" + middle + "y" + tail, head + "…" + middle + "…" + tail],
+    ["「新闻」：你好，世界！ A/B... C—D？", "新闻 你好 世界 A B C D"],
+    ["| <`Node.js`> + v24.13.0 | 增长48.5% 🗜️ 👩‍💻 = $20 |", "Node js v24 13 0 增长48 5 20"],
+    [head + middle + "x" + tail, head + middle + "\n" + tail],
+    [head + "x" + middle + "y" + tail, head + "\n" + middle + "\n" + tail],
+    [head + "句末。" + middle + "。" + tail, head + "句末 " + middle + " " + tail],
+    ["A".repeat(98) + "," + "x".repeat(100) + "." + middle + "!" + "z".repeat(100) + "?" + tail,
+      "A".repeat(98) + "\n" + middle + "\n" + tail],
+    ["A".repeat(99) + "1.2 end." + "x".repeat(93) + middle + "y".repeat(100) + tail,
+      "A".repeat(99) + "1 2 end\n" + middle + "\n" + tail],
   ]) {
     sample.results[0].content = content;
     const result = await a.search(params);
-    assert.ok(result.content[0].text.includes(`\n${expected}\n`));
+    const excerpt = result.content[0].text.split("https://example.org/1\n")[1].split("\n2. [")[0];
+    assert.equal(excerpt, expected);
+    assert.doesNotMatch(excerpt, /[\p{P}\p{S}\u200D\uFE0F]/u);
   }
   const beforeInvalid = requests.length;
   await assert.rejects(a.search({ query: "invalid" }), SyntaxError);

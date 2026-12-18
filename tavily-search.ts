@@ -68,17 +68,42 @@ function preview(text: string, length: number): string {
 }
 
 function sourceExcerpt(content: string): string {
-  const text = singleLine(content);
-  const chars = Array.from(text);
+  const chars = Array.from(singleLine(content));
   const width = 100;
-  if (chars.length <= 3 * width) return text;
+  const clean = (from: number, to: number) =>
+    singleLine(chars.slice(from, to).join("").replace(/[\p{P}\p{S}\u200D\uFE0E\uFE0F\u20E3]+/gu, " "));
+  if (chars.length <= 3 * width) return clean(0, chars.length);
 
-  const start = Math.floor((chars.length - width) / 2);
-  const head = chars.slice(0, width).join("");
-  const middle = chars.slice(start, start + width).join("");
-  const tail = chars.slice(-width).join("");
-  // At 301 characters the first two samples are contiguous.
-  return head + (start > width ? "…" : "") + middle + "…" + tail;
+  // Resolve cuts before stripping punctuation. On ties keep more of the passage.
+  function cut(target: number, outward: 1 | -1) {
+    let space: number | undefined;
+    for (let distance = 0; distance <= 25; distance++) {
+      for (const i of [target + outward * distance, target - outward * distance]) {
+        const ch = chars[i];
+        if (ch === " ") space ??= i;
+        if (!/[\p{Sentence_Terminal},，、;；:：…—]/u.test(ch)) continue;
+        if (/[.,:]/u.test(ch) && /\d/u.test(chars[i - 1]) && /\d/u.test(chars[i + 1])) continue;
+        return i;
+      }
+    }
+    return space ?? target;
+  }
+
+  const middle = Math.floor((chars.length - width) / 2);
+  const gaps = [
+    [cut(width, 1), cut(middle, -1)],
+    [cut(middle + width, 1), cut(chars.length - width, -1)],
+  ];
+  const parts: string[] = [];
+  let start = 0;
+  for (const [end, next] of gaps) {
+    // Nearby cuts can meet or overlap. Keep shared text only once.
+    if (end >= next || !clean(end, next)) continue;
+    parts.push(clean(start, end));
+    start = next;
+  }
+  parts.push(clean(start, chars.length));
+  return parts.filter(Boolean).join("\n");
 }
 
 // One-based offsets and line counts match Pi's read tool, including after wrapping.
@@ -106,8 +131,8 @@ function searchReport({ results, answer, images, ...metadata }: SearchResponse) 
     const raw = raw_content ? ` page${section(`Page ${i + 1}`, raw_content)}` : "";
     const url = source.url.length <= 240 ? source.url : "(long URL in file)";
     const title = [source.published_date, preview(source.title, 100)].filter(Boolean).join(" · ");
-    const excerpt = content ? `\n${sourceExcerpt(content)}` : "";
-    index.push(`${i + 1}. ${span}${raw} ${title}\n${url}${excerpt}`);
+    const excerpt = content ? sourceExcerpt(content) : "";
+    index.push(`${i + 1}. ${span}${raw} ${title}\n${url}${excerpt ? `\n${excerpt}` : ""}`);
   }
   if (!results.length) index.push("No matching sources.");
   if (images?.length) index.push(`${section("Images", JSON.stringify(images, null, 2))} ${images.length} images`);
@@ -140,7 +165,7 @@ const tavilySearch = (files: SearchFiles) => defineTool({
   name: "tavily_search",
   label: "Tavily Search",
   description:
-    "Search the web. Excerpts over 300 characters show 100 each from the start, middle and end. Use read [offset+limit] for full sources or page text in the temporary file.",
+    "Search the web. Excerpts strip punctuation and symbols and sample about 100 characters each from the start, middle and end. Use read [offset+limit] for exact text, numbers and page content.",
   promptSnippet: "Search the live web with Tavily using its full Search API",
   promptGuidelines: [
     "Use tavily_search when current web information, documentation, facts, or sources are needed.",
