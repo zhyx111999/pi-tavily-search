@@ -21,10 +21,21 @@ key changes do not require a plugin reload.
 
 ## Behavior
 
-- Keeps the full existing Search API tool schema and response shape.
+- Keeps the full Search API parameter schema. Each response returns a short source index and the path to a session-local text report. Tool details contain only the path and source count.
+- Preserves source order, available publication dates and links. Titles show up to 100 characters, excerpts 140, and the optional answer 240. Links longer than 240 characters are available in the report.
 - Rotates the starting key between requests and attempts each configured key at most once per request.
 - Retries authentication, quota/rate-limit, transient server, network and timeout failures.
 - Rejects non-retryable HTTP failures immediately, including invalid request parameters.
 - Propagates user cancellation, uses a 120-second timeout per attempt, and redacts Tavily keys in HTTP errors.
 
-Only credential-free source and documentation belong in this repository.
+## Reading a source
+
+Each `[offset+limit]` in the index uses the one-based line number and line count accepted by Pi's built-in `read` tool. For `[17+6]`, use the returned path with `offset=17` and `limit=6`. A separate `page[...]` range holds the page text when Tavily returns `raw_content`. Answers, images and response metadata also have their own ranges. Lines longer than 1,024 Unicode code points are wrapped so `read` can page through a long single-line response.
+
+Pi removes the reports when the session shuts down normally, including on `/reload` or session changes. A conversation restored later can still show the short index but its temporary path will have expired.
+
+## Focused test
+
+With Node 24 and Pi installed globally via npm, run `node --test test/search-output.test.mjs`. This exercises the installed Pi loader and `read` tool with offline search fixtures.
+
+Keep real search results, local settings and credentials out of this repository.

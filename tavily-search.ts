@@ -1,8 +1,11 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { StringEnum, Type } from "@earendil-works/pi-ai";
-import { defineTool, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { defineTool, getAgentDir, withFileMutationQueue, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const TAVILY_API_URL = "https://api.tavily.com/search";
 const RETRYABLE_STATUS_CODES = new Set([401, 408, 429, 432, 500, 502, 503, 504]);
@@ -43,11 +46,83 @@ const timeRange = StringEnum(["day", "week", "month", "year", "d", "w", "m", "y"
 const answerMode = Type.Union([Type.Boolean(), StringEnum(["basic", "advanced"] as const)]);
 const rawContentMode = Type.Union([Type.Boolean(), StringEnum(["markdown", "text"] as const)]);
 
-const tavilySearch = defineTool({
+type SearchResponse = {
+  results: {
+    title: string;
+    url: string;
+    published_date?: string | null;
+    content?: string | null;
+    raw_content?: string | null;
+  }[];
+  answer?: string | null;
+  images?: unknown[];
+};
+
+function preview(text: string, length: number): string {
+  const chars = Array.from(text.replace(/\s+/gu, " ").trim().slice(0, 2 * length + 1));
+  return chars.length > length ? chars.slice(0, length).join("") + "…" : chars.join("");
+}
+
+// One-based offsets and line counts match Pi's read tool, including after wrapping.
+function searchReport({ results, answer, images, ...metadata }: SearchResponse) {
+  const lines: string[] = [];
+  const index: string[] = [];
+  function section(label: string, text: string) {
+    const start = lines.length;
+    lines.push(`## ${label}`);
+    for (const line of text.split(/\r\n?|\n/)) {
+      // A single minified page can otherwise exceed read's 50 KiB byte limit.
+      if (line.length <= 1024) {
+        lines.push(line);
+      } else {
+        for (const chunk of line.matchAll(/.{1,1024}/gsu)) lines.push(chunk[0]);
+      }
+    }
+    return `[${start + 1}+${lines.length - start}]`;
+  }
+
+  if (answer) index.push(`${section("Answer", answer)} Answer — ${preview(answer, 240)}`);
+  for (const [i, { content, raw_content, ...source }] of results.entries()) {
+    const body = JSON.stringify(source, null, 2);
+    const span = section(`Source ${i + 1}`, content ? `${body}\n${content}` : body);
+    const raw = raw_content ? ` page${section(`Page ${i + 1}`, raw_content)}` : "";
+    const url = source.url.length <= 240 ? source.url : "(long URL in file)";
+    const title = [source.published_date, preview(source.title, 100)].filter(Boolean).join(" · ");
+    const excerpt = content ? `\n${preview(content, 140)}` : "";
+    index.push(`${i + 1}. ${span}${raw} ${title}\n${url}${excerpt}`);
+  }
+  if (!results.length) index.push("No matching sources.");
+  if (images?.length) index.push(`${section("Images", JSON.stringify(images, null, 2))} ${images.length} images`);
+  index.push(`${section("Metadata", JSON.stringify(metadata, null, 2))} Metadata`);
+  return { text: lines.join("\n"), index: index.join("\n") };
+}
+
+class SearchFiles {
+  private directory?: string;
+  private sequence = 0;
+
+  async save(body: string, signal?: AbortSignal) {
+    const data: SearchResponse = JSON.parse(body);
+    if (!Array.isArray(data.results)) throw new Error("Tavily response is missing the results array");
+    const report = searchReport(data);
+    this.directory ??= mkdtempSync(join(tmpdir(), "pi-tavily-"));
+    const path = join(this.directory, `${++this.sequence}.txt`);
+    await withFileMutationQueue(path, () => writeFile(path, report.text, { signal }));
+    const text = `read [offset+limit] ${path}\n${report.index}`;
+    return { content: [{ type: "text" as const, text }], details: { path, count: data.results.length } };
+  }
+
+  async clear() {
+    if (this.directory) await rm(this.directory, { recursive: true, force: true });
+    this.directory = undefined;
+  }
+}
+
+const tavilySearch = (files: SearchFiles) => defineTool({
   name: "tavily_search",
   label: "Tavily Search",
   description:
-    "Search the live web with Tavily. Returns ranked sources and optional answers, raw content, images, favicons, and usage data.",
+    "Search the web. Returns links, dates and excerpts up to 140 characters. Use read [offset+limit] for full sources or page text in the temporary file.",
   promptSnippet: "Search the live web with Tavily using its full Search API",
   promptGuidelines: [
     "Use tavily_search when current web information, documentation, facts, or sources are needed.",
@@ -97,8 +172,9 @@ const tavilySearch = defineTool({
       const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
+      onUpdate?.({ content: [{ type: "text", text: `Searching Tavily (attempt ${attempt + 1})...` }], details: undefined });
+      let body: string;
       try {
-        onUpdate?.({ content: [{ type: "text", text: `Searching Tavily (attempt ${attempt + 1})...` }] });
         const response = await fetch(TAVILY_API_URL, {
           method: "POST",
           headers: {
@@ -109,19 +185,8 @@ const tavilySearch = defineTool({
           body: JSON.stringify(payload),
           signal: requestSignal,
         });
-        const body = await response.text();
+        body = await response.text();
         if (!response.ok) throw new TavilyHttpError(response.status, body);
-
-        let data: unknown;
-        try {
-          data = JSON.parse(body);
-        } catch {
-          data = body;
-        }
-        return {
-          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-          details: data,
-        };
       } catch (error) {
         if (signal?.aborted) throw new Error("Tavily search cancelled");
         if (error instanceof TavilyHttpError) {
@@ -130,15 +195,12 @@ const tavilySearch = defineTool({
         } else {
           lastError = new Error(timeoutSignal.aborted ? "Tavily request timed out" : "Tavily network request failed");
         }
+        if (attempt + 1 < apiKeys.length) await delay(500, undefined, { signal });
+        continue;
       }
 
-      if (attempt + 1 < apiKeys.length) {
-        try {
-          await delay(500, undefined, { signal });
-        } catch {
-          throw new Error("Tavily search cancelled");
-        }
-      }
+      // Local parsing and file errors must not retry a successful paid search.
+      return files.save(body, signal);
     }
 
     throw new Error(`Tavily search failed after ${apiKeys.length} key attempts: ${String(lastError)}`);
@@ -146,5 +208,7 @@ const tavilySearch = defineTool({
 });
 
 export default function tavilyExtension(pi: ExtensionAPI) {
-  pi.registerTool(tavilySearch);
+  const files = new SearchFiles();
+  pi.on("session_shutdown", () => files.clear());
+  pi.registerTool(tavilySearch(files));
 }
