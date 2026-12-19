@@ -21,19 +21,21 @@ key changes do not require a plugin reload.
 
 ## Behavior
 
-- Keeps the full Search API parameter schema. Each response returns a short source index and the path to a session-local text report. Tool details contain only the path and source count.
-- Preserves source order, available publication dates and links. Titles show up to 100 characters and the optional answer 240. Links longer than 240 characters are available in the report.
-- Source excerpts replace punctuation and symbols with spaces, leaving words and digits in their original order. Above 300 normalized Unicode code points, the index samples about 100 each from the beginning, middle and end. Each cut uses the closest sentence or clause mark within 25 characters, then the closest space, then the original position. Equal distances favor retaining more text. Overlapping samples merge and separate samples use newlines. Read the report for exact text, numbers and version strings.
+- A nonempty `start_date` or `end_date` takes precedence over `time_range`. Blank date fields are omitted. The extension resolves this before the first HTTP request.
+- Results include each source's rank, available publication date, title, URL and full Tavily `content` in source order. Punctuation, signs, versions, numbers and table line breaks stay intact. Exactly identical snippets within one response refer to the first occurrence. Different snippets at the same URL stay separate.
+- Answers, images, favicons and usage are shown when present. Internal scores, request IDs and the response envelope stay out of the model context. Ordinary results require no temporary file or extra tool call.
 - Rotates the starting key between requests and attempts each configured key at most once per request.
 - Retries authentication, quota/rate-limit, transient server, network and timeout failures.
 - Rejects non-retryable HTTP failures immediately, including invalid request parameters.
 - Propagates user cancellation, uses a 120-second timeout per attempt, and redacts Tavily keys in HTTP errors.
 
-## Reading a source
+## Reading additional material
 
-Each `[offset+limit]` in the index uses the one-based line number and line count accepted by Pi's built-in `read` tool. For `[17+6]`, use the returned path with `offset=17` and `limit=6`. A separate `page[...]` range holds the page text when Tavily returns `raw_content`. Answers, images and response metadata also have their own ranges. Lines longer than 1,024 Unicode code points are wrapped so `read` can page through a long single-line response.
+When Tavily returns `raw_content`, the matching source includes a `page[offset+limit]` reference. For `page[17+6]`, use the report path with Pi's `read` tool, `offset=17` and `limit=6`. These numbers are the one-based starting line and line count.
 
-Pi removes the reports when the session shuts down normally, including on `/reload` or session changes. A conversation restored later can still show the short index but its temporary path will have expired.
+If the inline results exceed Pi's default output limit of 50 KiB or 2,000 lines, the extension keeps complete leading entries and supplies the starting line of the remaining entries in the same file. The report wraps very long lines every 1,024 Unicode code points so `read` can page through them.
+
+Pi removes these files at normal session shutdown, including `/reload` and session changes. Saved transcripts retain inline results. Temporary paths expire on shutdown.
 
 ## Focused test
 
